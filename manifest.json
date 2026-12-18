@@ -1,0 +1,20 @@
+{
+  "name": "GBZ Chat",
+  "short_name": "GBZ Chat",
+  "description": "Real-time messaging powered by Firebase.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0b141a",
+  "theme_color": "#128c7e",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23128c7e'/%3E%3Cpath d='M256 112c-79.5 0-144 59.400-144 132.700 0 31.500 12 60.500 32 83.200L128 400l75.600-24.600c15.200 4.300 31.400 6.600 48.400 6.600 79.500 0 144-59.400 144-132.700S335.500 112 256 112z' fill='%23fff'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

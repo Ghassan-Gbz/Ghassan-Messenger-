@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#128c7e">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>GBZ Chat</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23128c7e'/%3E%3Cpath d='M256 112c-79.5 0-144 59.400-144 132.700 0 31.500 12 60.500 32 83.200L128 400l75.600-24.600c15.200 4.300 31.400 6.600 48.400 6.600 79.500 0 144-59.400 144-132.700S335.500 112 256 112z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' fill='%23128c7e'/%3E%3Cpath d='M256 112c-79.500 0-144 59.400-144 132.700 0 31.500 12 60.500 32 83.200L128 400l75.600-24.600c15.200 4.300 31.400 6.600 48.400 6.600 79.500 0 144-59.400 144-132.700S335.500 112 256 112z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-wall="doodle">
+  <div id="boot">
+    <div class="boot-logo">💬</div>
+    <div class="boot-name" data-app-name>GBZ Chat</div>
+    <div class="boot-bar"><span></span></div>
+  </div>
+
+  <div id="offline" hidden>You're offline. Messages will be sent when you reconnect.</div>
+
+  <div id="auth" class="screen" hidden></div>
+
+  <div id="app" hidden>
+    <aside id="sidebar">
+      <div id="banner" hidden></div>
+      <div id="tab-content"></div>
+      <nav id="nav" aria-label="Main navigation"></nav>
+    </aside>
+    <main id="main">
+      <div id="main-empty">
+        <div class="empty-art">💬</div>
+        <h2 data-app-name>GBZ Chat</h2>
+        <p id="empty-tagline">Select a chat to start messaging.</p>
+        <p class="muted small">🔒 Real-time, synced across your devices.</p>
+      </div>
+      <div id="main-view" hidden></div>
+    </main>
+  </div>
+
+  <div id="lock" class="screen" hidden></div>
+  <div id="maint" class="screen" hidden></div>
+  <div id="gate" class="screen" hidden></div>
+  <div id="viewer" class="screen black" hidden></div>
+  <div id="overlays"></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <noscript><p style="padding:24px;font-family:sans-serif">JavaScript is required to run this app.</p></noscript>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

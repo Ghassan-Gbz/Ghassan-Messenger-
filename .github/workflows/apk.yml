@@ -1,0 +1,446 @@
+name: Build GBZ Chat APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-cap-v1
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Prepare & verify web files
+        shell: bash
+        run: |
+          shopt -s nullglob
+          mkdir -p www
+          for f in *.html *.css *.js *.json *.png *.jpg *.jpeg *.svg *.webp *.ico; do
+            cp "$f" www/
+          done
+          rm -f www/firebase.json www/firestore.indexes.json www/package.json www/package-lock.json www/sw.js
+          for req in index.html app.js chat.js emoji.js fb.js firebase-config.js manifest.json utils.js social.js owner.js styles.css; do
+            if [ ! -f "www/$req" ]; then
+              echo "::error::Missing required file in repo root: $req"
+              exit 1
+            fi
+          done
+          ls -la www/
+
+      - name: Add native Android bridge helper
+        shell: bash
+        run: |
+          cat << 'EOF' > www/gbz-native.js
+          (() => {
+            try {
+              const LIVE_ORIGIN = "https://ghassan-messenger.web.app";
+              const fixUrl = (str) => typeof str === "string"
+                ? str.replace(/https?:\/\/localhost(:\d+)?(?:\/index\.html)?\/?(?=\?(?:chat|join)=)/gi, LIVE_ORIGIN + "/")
+                : str;
+
+              // Native Share Sheet (checked lazily so no WebView race condition)
+              const origShare = typeof navigator.share === "function" ? navigator.share.bind(navigator) : null;
+              navigator.share = async (data = {}) => {
+                const fixed = {
+                  ...data,
+                  text: fixUrl(data.text || ""),
+                  url: fixUrl(data.url || "")
+                };
+                if (window.GBZNative && typeof window.GBZNative.share === "function") {
+                  window.GBZNative.share(fixed.title || "GBZ Chat", fixed.text, fixed.url);
+                  return;
+                }
+                if (origShare) return origShare(fixed);
+                throw new Error("Share unavailable");
+              };
+              if (!navigator.canShare) navigator.canShare = () => true;
+
+              // Rewrite copied localhost invite/profile links to live web URL
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+                const origWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = (txt) => origWrite(fixUrl(txt));
+              }
+
+              // Save exported chat files (.txt/.json) straight to Android Downloads
+              const saveBlobOrData = (href, name, mimeHint) => {
+                if (href.startsWith("data:") && href.includes(";base64,")) {
+                  const mime = href.slice(5, href.indexOf(";")) || mimeHint || "application/octet-stream";
+                  window.GBZNative.saveFile(name || "export.txt", mime, href);
+                  return;
+                }
+                fetch(href)
+                  .then((r) => r.blob())
+                  .then((blob) => {
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                      window.GBZNative.saveFile(
+                        name || "export.txt",
+                        blob.type || mimeHint || "application/octet-stream",
+                        String(reader.result || "")
+                      );
+                    };
+                    reader.readAsDataURL(blob);
+                  })
+                  .catch(() => {});
+              };
+
+              const origClick = HTMLAnchorElement.prototype.click;
+              HTMLAnchorElement.prototype.click = function () {
+                try {
+                  const dl = this.getAttribute("download");
+                  const href = this.getAttribute("href") || this.href || "";
+                  if (dl && (href.startsWith("blob:") || href.startsWith("data:")) && window.GBZNative && typeof window.GBZNative.saveFile === "function") {
+                    saveBlobOrData(href, dl, this.type || "");
+                    return;
+                  }
+                } catch {}
+                return origClick.apply(this, arguments);
+              };
+
+              document.addEventListener("click", (e) => {
+                const a = e.target && e.target.closest && e.target.closest("a");
+                if (!a) return;
+                const dl = a.getAttribute("download");
+                const href = a.getAttribute("href") || a.href || "";
+                if (dl && (href.startsWith("blob:") || href.startsWith("data:")) && window.GBZNative && typeof window.GBZNative.saveFile === "function") {
+                  e.preventDefault();
+                  saveBlobOrData(href, dl, a.type || "");
+                }
+              }, true);
+
+              // Status bar color + Hardware Back button handling
+              const initCap = () => {
+                const cap = window.Capacitor;
+                if (!cap || !cap.Plugins) return;
+                if (cap.Plugins.StatusBar) {
+                  cap.Plugins.StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
+                  cap.Plugins.StatusBar.setBackgroundColor({ color: "#128c7e" }).catch(() => {});
+                }
+                if (cap.Plugins.App && typeof cap.Plugins.App.addListener === "function") {
+                  cap.Plugins.App.addListener("backButton", () => {
+                    const viewer = document.getElementById("viewer");
+                    if (viewer && !viewer.hidden) {
+                      const btn = viewer.querySelector("button, .close, .icon-btn");
+                      if (btn) btn.click();
+                      else viewer.hidden = true;
+                      return;
+                    }
+                    const overlays = document.getElementById("overlays");
+                    if (overlays && overlays.children.length > 0) {
+                      const top = overlays.lastElementChild;
+                      const closeBtn = top.querySelector(".sheet-close, .icon-btn[aria-label='Close'], [data-close]");
+                      if (closeBtn) closeBtn.click();
+                      else top.click();
+                      return;
+                    }
+                    if (document.body.classList.contains("main-open")) {
+                      const backBtn = document.querySelector("#main-view .back-btn");
+                      if (backBtn) { backBtn.click(); return; }
+                    }
+                    cap.Plugins.App.exitApp();
+                  });
+                }
+              };
+              if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initCap);
+              else initCap();
+            } catch {}
+          })();
+          EOF
+
+          python3 - << 'PY'
+          with open("www/index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+          tag = '<script src="./gbz-native.js"></script>\n  '
+          if "gbz-native.js" not in html:
+              if '<script type="module" src="./app.js"></script>' in html:
+                  html = html.replace('<script type="module" src="./app.js"></script>', tag + '<script type="module" src="./app.js"></script>', 1)
+              else:
+                  html = html.replace("</body>", tag + "</body>", 1)
+          with open("www/index.html", "w", encoding="utf-8") as f:
+              f.write(html)
+          PY
+
+      - name: Install Capacitor & create Android project
+        run: |
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/status-bar
+          npx cap init "GBZ Chat" "com.gbz.messenger" --web-dir www
+          npx cap add android
+
+      - name: Configure Capacitor, Manifest, Java Bridge & Maven Mirrors
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = {
+              appId: "com.gbz.messenger",
+              appName: "GBZ Chat",
+              webDir: "www",
+              server: {
+                androidScheme: "https"
+              },
+              android: {
+                allowMixedContent: true,
+                captureInput: true,
+                webContentsDebuggingEnabled: false
+              }
+            };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+          '
+
+          python3 - << 'PY'
+          import re
+
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          permissions = [
+              ("android.permission.INTERNET", '<uses-permission android:name="android.permission.INTERNET" />'),
+              ("android.permission.ACCESS_NETWORK_STATE", '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'),
+              ("android.permission.CAMERA", '<uses-permission android:name="android.permission.CAMERA" />'),
+              ("android.permission.RECORD_AUDIO", '<uses-permission android:name="android.permission.RECORD_AUDIO" />'),
+              ("android.permission.MODIFY_AUDIO_SETTINGS", '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'),
+              ("android.permission.READ_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
+              ("android.permission.WRITE_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
+              ("android.permission.READ_MEDIA_IMAGES", '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />'),
+              ("android.permission.READ_MEDIA_VIDEO", '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />'),
+              ("android.permission.READ_MEDIA_AUDIO", '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />'),
+              ("android.permission.POST_NOTIFICATIONS", '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />'),
+              ("android.hardware.camera", '<uses-feature android:name="android.hardware.camera" android:required="false" />'),
+          ]
+
+          to_add = [tag for name, tag in permissions if name not in content]
+          if to_add:
+              content = re.sub(r'<application\b', "\n    ".join(to_add) + "\n\n    <application", content, count=1)
+
+          attrs = []
+          if "android:usesCleartextTraffic=" not in content:
+              attrs.append('android:usesCleartextTraffic="true"')
+          if "android:requestLegacyExternalStorage=" not in content:
+              attrs.append('android:requestLegacyExternalStorage="true"')
+          if attrs:
+              content = re.sub(r'<application\b', "<application " + " ".join(attrs), content, count=1)
+
+          if "android:windowSoftInputMode=" not in content:
+              content = re.sub(r'<activity\b', '<activity android:windowSoftInputMode="adjustResize"', content, count=1)
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(content)
+          PY
+
+          mkdir -p android/app/src/main/java/com/gbz/messenger
+          cat << 'EOF' > android/app/src/main/java/com/gbz/messenger/MainActivity.java
+          package com.gbz.messenger;
+
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      WebView webView = getBridge().getWebView();
+                      WebSettings settings = webView.getSettings();
+                      settings.setJavaScriptEnabled(true);
+                      settings.setDomStorageEnabled(true);
+                      settings.setDatabaseEnabled(true);
+                      settings.setSupportZoom(false);
+                      settings.setBuiltInZoomControls(false);
+                      settings.setDisplayZoomControls(false);
+                      settings.setMediaPlaybackRequiresUserGesture(false);
+                      settings.setTextZoom(100);
+                      webView.addJavascriptInterface(new GBZNative(), "GBZNative");
+                      webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                          try {
+                              if (url != null && url.startsWith("http")) {
+                                  startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                              }
+                          } catch (Exception ignored) {}
+                      });
+                  }
+              }
+
+              public class GBZNative {
+                  @JavascriptInterface
+                  public void share(final String title, final String text, final String url) {
+                      runOnUiThread(() -> {
+                          try {
+                              StringBuilder body = new StringBuilder();
+                              if (text != null && !text.isEmpty()) body.append(text);
+                              if (url != null && !url.isEmpty()) {
+                                  if (body.length() > 0) body.append("\n");
+                                  body.append(url);
+                              }
+                              Intent intent = new Intent(Intent.ACTION_SEND);
+                              intent.setType("text/plain");
+                              intent.putExtra(Intent.EXTRA_TEXT, body.toString());
+                              if (title != null && !title.isEmpty()) {
+                                  intent.putExtra(Intent.EXTRA_SUBJECT, title);
+                              }
+                              startActivity(Intent.createChooser(intent, (title != null && !title.isEmpty()) ? title : "Share"));
+                          } catch (Exception e) {
+                              Toast.makeText(MainActivity.this, "Share failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void saveFile(final String fileName, final String mimeType, final String base64Data) {
+                      runOnUiThread(() -> {
+                          try {
+                              String safeName = (fileName == null || fileName.trim().isEmpty())
+                                  ? "download.txt"
+                                  : fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                              String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                                  ? "application/octet-stream"
+                                  : mimeType;
+                              String pureBase64 = base64Data == null ? "" : base64Data;
+                              if (pureBase64.contains(",")) {
+                                  pureBase64 = pureBase64.substring(pureBase64.indexOf(",") + 1);
+                              }
+                              byte[] bytes = Base64.decode(pureBase64, Base64.DEFAULT);
+
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                  ContentValues values = new ContentValues();
+                                  values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                                  values.put(MediaStore.MediaColumns.MIME_TYPE, safeMime);
+                                  values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                                  Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                                  if (uri == null) {
+                                      Toast.makeText(MainActivity.this, "Could not create file in Downloads", Toast.LENGTH_SHORT).show();
+                                      return;
+                                  }
+                                  try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                                      if (out != null) {
+                                          out.write(bytes);
+                                          out.flush();
+                                      }
+                                  }
+                              } else {
+                                  File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                                  if (!dir.exists()) dir.mkdirs();
+                                  File outFile = new File(dir, safeName);
+                                  try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                      fos.write(bytes);
+                                      fos.flush();
+                                  }
+                              }
+                              Toast.makeText(MainActivity.this, "Saved to Downloads: " + safeName, Toast.LENGTH_LONG).show();
+                          } catch (Exception e) {
+                              Toast.makeText(MainActivity.this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                          }
+                      });
+                  }
+              }
+          }
+          EOF
+
+          npx cap sync android
+
+          python3 - << 'PY'
+          import glob
+          replacement = (
+              "maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }\n"
+              "        maven { url 'https://maven-central-eu.storage-download.googleapis.com/maven2/' }\n"
+              "        mavenCentral()"
+          )
+          targets = (
+              glob.glob("android/**/*.gradle", recursive=True)
+              + glob.glob("node_modules/@capacitor/**/build.gradle", recursive=True)
+          )
+          for path in targets:
+              with open(path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              if "mavenCentral()" in txt and "maven-central.storage-download.googleapis.com" not in txt:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(txt.replace("mavenCentral()", replacement))
+                  print("Patched Maven mirror in:", path)
+          PY
+
+          echo "" >> android/gradle.properties
+          cat << 'EOF' >> android/gradle.properties
+          org.gradle.parallel=false
+          org.gradle.workers.max=2
+          systemProp.org.gradle.internal.http.connectionTimeout=120000
+          systemProp.org.gradle.internal.http.socketTimeout=120000
+          systemProp.org.gradle.internal.repository.max.retries=6
+          systemProp.org.gradle.internal.repository.initial.backoff=3000
+          EOF
+
+      - name: Generate GBZ Chat launcher icon
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          cat << 'EOF' > /tmp/gbz-icon.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+            <rect width="512" height="512" fill="#128c7e"/>
+            <path d="M256 112c-79.5 0-144 59.4-144 132.7 0 31.5 12 60.5 32 83.2L128 400l75.6-24.6c15.2 4.3 31.4 6.6 48.4 6.6 79.5 0 144-59.4 144-132.7S335.5 112 256 112z" fill="#fff"/>
+          </svg>
+          EOF
+          cat << 'EOF' > /tmp/gbz-fg.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+            <path transform="translate(82 82) scale(0.68)" d="M256 112c-79.5 0-144 59.4-144 132.7 0 31.5 12 60.5 32 83.2L128 400l75.6-24.6c15.2 4.3 31.4 6.6 48.4 6.6 79.5 0 144-59.4 144-132.7S335.5 112 256 112z" fill="#fff"/>
+          </svg>
+          EOF
+          RES="android/app/src/main/res"
+          for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+            IFS=: read -r d sz fg <<< "$spec"
+            mkdir -p "$RES/mipmap-$d"
+            rsvg-convert -w "$sz" -h "$sz" /tmp/gbz-icon.svg -o "$RES/mipmap-$d/ic_launcher.png"
+            rsvg-convert -w "$sz" -h "$sz" /tmp/gbz-icon.svg -o "$RES/mipmap-$d/ic_launcher_round.png"
+            rsvg-convert -w "$fg" -h "$fg" /tmp/gbz-fg.svg -o "$RES/mipmap-$d/ic_launcher_foreground.png"
+          done
+          if [ -f "$RES/values/ic_launcher_background.xml" ]; then
+            sed -i 's/#FFFFFF/#128c7e/gI' "$RES/values/ic_launcher_background.xml"
+          fi
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace || (sleep 15 && ./gradlew assembleDebug --no-daemon --stacktrace)
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GBZ-Chat-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk

@@ -27,7 +27,7 @@ jobs:
       - name: Prepare web files
         run: |
           mkdir -p www
-          cp -r *.html *.css *.js *.json www/ 2>/dev/null || true
+          cp -r *.html *.css *.js *.json *.png *.jpg *.jpeg *.svg *.webp *.ico www/ 2>/dev/null || true
           rm -f www/firebase.json www/firestore.indexes.json www/package.json www/package-lock.json
 
       - name: Install Capacitor & Native Plugins
@@ -57,37 +57,75 @@ jobs:
             };
             fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
           '
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          PERMS='
-            <uses-permission android:name="android.permission.INTERNET" />
-            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-            <uses-permission android:name="android.permission.CAMERA" />
-            <uses-permission android:name="android.permission.RECORD_AUDIO" />
-            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-            <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-            <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-            <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-            <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-          '
-          python3 -c "
-          with open('$MANIFEST', 'r') as f:
+          python3 - << 'PY'
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r") as f:
               content = f.read()
-          perms = '''$PERMS'''
-          if 'android.permission.CAMERA' not in content:
-              content = content.replace('<application', perms + '\n    <application')
-          content = content.replace('<application', '<application android:usesCleartextTraffic=\"true\" android:requestLegacyExternalStorage=\"true\"')
-          with open('$MANIFEST', 'w') as f:
+
+          permissions = [
+              ("android.permission.INTERNET", '<uses-permission android:name="android.permission.INTERNET" />'),
+              ("android.permission.ACCESS_NETWORK_STATE", '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'),
+              ("android.permission.CAMERA", '<uses-permission android:name="android.permission.CAMERA" />'),
+              ("android.permission.RECORD_AUDIO", '<uses-permission android:name="android.permission.RECORD_AUDIO" />'),
+              ("android.permission.MODIFY_AUDIO_SETTINGS", '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'),
+              ("android.permission.READ_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
+              ("android.permission.WRITE_EXTERNAL_STORAGE", '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
+              ("android.permission.READ_MEDIA_IMAGES", '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />'),
+              ("android.permission.READ_MEDIA_VIDEO", '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />'),
+              ("android.permission.READ_MEDIA_AUDIO", '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />'),
+              ("android.permission.POST_NOTIFICATIONS", '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />'),
+          ]
+
+          to_add = [tag for name, tag in permissions if name not in content]
+          if to_add:
+              content = content.replace("<application", "\n    ".join(to_add) + "\n\n    <application", 1)
+
+          attrs = []
+          if "android:usesCleartextTraffic" not in content:
+              attrs.append('android:usesCleartextTraffic="true"')
+          if "android:requestLegacyExternalStorage" not in content:
+              attrs.append('android:requestLegacyExternalStorage="true"')
+          if attrs:
+              content = content.replace("<application", "<application " + " ".join(attrs), 1)
+
+          with open(path, "w") as f:
               f.write(content)
-          "
+          PY
           npx cap sync android
 
       - name: Build Debug APK
         run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/mirror.gradle
+          def replaceMavenCentral = { ArtifactRepository repo ->
+              if (repo instanceof MavenArtifactRepository && repo.url != null) {
+                  def url = repo.url.toString()
+                  if (url.contains('repo.maven.apache.org/maven2') ||
+                      url.contains('repo1.maven.org/maven2')) {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+              }
+          }
+
+          settingsEvaluated { settings ->
+              settings.pluginManagement.repositories.all replaceMavenCentral
+              settings.dependencyResolutionManagement.repositories.all replaceMavenCentral
+          }
+
+          allprojects {
+              buildscript {
+                  repositories.all replaceMavenCentral
+              }
+              repositories.all replaceMavenCentral
+          }
+          EOF
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon \
+            -Dorg.gradle.internal.http.connectionTimeout=120000 \
+            -Dorg.gradle.internal.http.socketTimeout=120000 \
+            -Dorg.gradle.internal.repository.max.retries=5 \
+            -Dorg.gradle.internal.repository.initial.backoff=2000
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

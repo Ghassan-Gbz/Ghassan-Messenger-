@@ -30,9 +30,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-cap-v1
+          key: gradle-${{ runner.os }}-cap7-v2
           restore-keys: |
-            gradle-${{ runner.os }}-
+            gradle-${{ runner.os }}-cap7-
 
       - name: Prepare & verify web files
         shell: bash
@@ -62,7 +62,7 @@ jobs:
                 ? str.replace(/https?:\/\/localhost(:\d+)?(?:\/index\.html)?\/?(?=\?(?:chat|join)=)/gi, LIVE_ORIGIN + "/")
                 : str;
 
-              // Native Share Sheet (checked lazily so no WebView race condition)
+              // Native Share Sheet
               const origShare = typeof navigator.share === "function" ? navigator.share.bind(navigator) : null;
               navigator.share = async (data = {}) => {
                 const fixed = {
@@ -132,41 +132,31 @@ jobs:
                 }
               }, true);
 
-              // Status bar color + Hardware Back button handling
-              const initCap = () => {
-                const cap = window.Capacitor;
-                if (!cap || !cap.Plugins) return;
-                if (cap.Plugins.StatusBar) {
-                  cap.Plugins.StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
-                  cap.Plugins.StatusBar.setBackgroundColor({ color: "#128c7e" }).catch(() => {});
-                }
-                if (cap.Plugins.App && typeof cap.Plugins.App.addListener === "function") {
-                  cap.Plugins.App.addListener("backButton", () => {
-                    const viewer = document.getElementById("viewer");
-                    if (viewer && !viewer.hidden) {
-                      const btn = viewer.querySelector("button, .close, .icon-btn");
-                      if (btn) btn.click();
-                      else viewer.hidden = true;
-                      return;
-                    }
-                    const overlays = document.getElementById("overlays");
-                    if (overlays && overlays.children.length > 0) {
-                      const top = overlays.lastElementChild;
-                      const closeBtn = top.querySelector(".sheet-close, .icon-btn[aria-label='Close'], [data-close]");
-                      if (closeBtn) closeBtn.click();
-                      else top.click();
-                      return;
-                    }
-                    if (document.body.classList.contains("main-open")) {
-                      const backBtn = document.querySelector("#main-view .back-btn");
-                      if (backBtn) { backBtn.click(); return; }
-                    }
-                    cap.Plugins.App.exitApp();
-                  });
-                }
+              // Called natively from MainActivity on hardware Back button press
+              window.__gbzHandleBack = () => {
+                try {
+                  const viewer = document.getElementById("viewer");
+                  if (viewer && !viewer.hidden) {
+                    const btn = viewer.querySelector("button, .close, .icon-btn");
+                    if (btn) btn.click();
+                    else viewer.hidden = true;
+                    return true;
+                  }
+                  const overlays = document.getElementById("overlays");
+                  if (overlays && overlays.children.length > 0) {
+                    const top = overlays.lastElementChild;
+                    const closeBtn = top.querySelector(".sheet-close, .icon-btn[aria-label='Close'], [data-close]");
+                    if (closeBtn) closeBtn.click();
+                    else top.click();
+                    return true;
+                  }
+                  if (document.body.classList.contains("main-open")) {
+                    const backBtn = document.querySelector("#main-view .back-btn");
+                    if (backBtn) { backBtn.click(); return true; }
+                  }
+                } catch {}
+                return false;
               };
-              if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initCap);
-              else initCap();
             } catch {}
           })();
           EOF
@@ -184,10 +174,10 @@ jobs:
               f.write(html)
           PY
 
-      - name: Install Capacitor & create Android project
+      - name: Install Capacitor 7 & create Android project
         run: |
           npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/status-bar
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap init "GBZ Chat" "com.gbz.messenger" --web-dir www
           npx cap add android
 
@@ -258,25 +248,35 @@ jobs:
 
           import android.content.ContentValues;
           import android.content.Intent;
+          import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Environment;
           import android.provider.MediaStore;
           import android.util.Base64;
+          import android.view.Window;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.widget.Toast;
+          import androidx.activity.OnBackPressedCallback;
           import com.getcapacitor.BridgeActivity;
           import java.io.File;
           import java.io.FileOutputStream;
           import java.io.OutputStream;
 
           public class MainActivity extends BridgeActivity {
+              @SuppressWarnings("deprecation")
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+
+                  Window window = getWindow();
+                  if (window != null) {
+                      window.setStatusBarColor(Color.parseColor("#128c7e"));
+                  }
+
                   if (getBridge() != null && getBridge().getWebView() != null) {
                       WebView webView = getBridge().getWebView();
                       WebSettings settings = webView.getSettings();
@@ -297,6 +297,29 @@ jobs:
                           } catch (Exception ignored) {}
                       });
                   }
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          final WebView wv = (getBridge() != null) ? getBridge().getWebView() : null;
+                          if (wv != null) {
+                              wv.evaluateJavascript(
+                                  "(function(){try{return window.__gbzHandleBack?window.__gbzHandleBack():false;}catch(e){return false;}})()",
+                                  value -> {
+                                      if (!"true".equals(value)) {
+                                          if (wv.canGoBack()) {
+                                              wv.goBack();
+                                          } else {
+                                              finish();
+                                          }
+                                      }
+                                  }
+                              );
+                          } else {
+                              finish();
+                          }
+                      }
+                  });
               }
 
               public class GBZNative {
@@ -434,10 +457,21 @@ jobs:
           fi
 
       - name: Build Debug APK
+        shell: bash
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace || (sleep 15 && ./gradlew assembleDebug --no-daemon --stacktrace)
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --warning-mode=none 2>&1 | tee /tmp/build.log
+
+      - name: Show exact error reason
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/build.log ]; then
+            echo "=== EXACT GRADLE ERROR ==="
+            grep -n -A 20 -E "FAILURE:|What went wrong:|Caused by:|error:" /tmp/build.log | head -n 60 || tail -n 60 /tmp/build.log
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

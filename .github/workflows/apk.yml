@@ -1,0 +1,97 @@
+name: Build Full-Feature Ghassan Messenger APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare web files
+        run: |
+          mkdir -p www
+          cp -r *.html *.css *.js *.json www/ 2>/dev/null || true
+          rm -f www/firebase.json www/firestore.indexes.json www/package.json www/package-lock.json
+
+      - name: Install Capacitor & Native Plugins
+        run: |
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/share @capacitor/filesystem @capacitor/browser @capacitor/status-bar @capacitor/app
+          npx cap init "Ghassan Messenger" "com.gbz.messenger" --web-dir www
+          npx cap add android
+
+      - name: Configure Capacitor & Android Permissions
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = {
+              appId: "com.gbz.messenger",
+              appName: "Ghassan Messenger",
+              webDir: "www",
+              server: {
+                androidScheme: "https",
+                allowNavigation: ["*"]
+              },
+              android: {
+                allowMixedContent: true,
+                captureInput: true,
+                webContentsDebuggingEnabled: false
+              }
+            };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+          '
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          PERMS='
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+            <uses-permission android:name="android.permission.CAMERA" />
+            <uses-permission android:name="android.permission.RECORD_AUDIO" />
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+            <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+            <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+            <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+          '
+          python3 -c "
+          with open('$MANIFEST', 'r') as f:
+              content = f.read()
+          perms = '''$PERMS'''
+          if 'android.permission.CAMERA' not in content:
+              content = content.replace('<application', perms + '\n    <application')
+          content = content.replace('<application', '<application android:usesCleartextTraffic=\"true\" android:requestLegacyExternalStorage=\"true\"')
+          with open('$MANIFEST', 'w') as f:
+              f.write(content)
+          "
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghassan-Messenger-Full-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          
